@@ -1,0 +1,4 @@
+barsheyl_test
+*.o
+*.dSYM/
+.DS_Store
