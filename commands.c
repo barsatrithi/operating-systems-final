@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "commands.h"
+#include "tokenizer.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -27,51 +28,15 @@ static void free_argv(char **v) {
     free(v);
 }
 
-/* Split a string into words on spaces/tabs. Single or double quotes group
- * words and are removed ("echo 'a b'" -> echo, a b). Returns a NULL-terminated
- * array of malloc'd words (free with free_argv), or NULL if out of memory. */
-static char **split_words(const char *s, size_t *count) {
-    size_t cap = 8, n = 0;
-    char **w = malloc(cap * sizeof *w);
-    if (w == NULL) return NULL;
-
-    const char *p = s;
-    while (*p) {
-        while (*p == ' ' || *p == '\t') p++;
-        if (*p == '\0') break;
-
-        char *word = malloc(strlen(p) + 1);
-        if (word == NULL) goto fail;
-        size_t k = 0;
-        char q = 0;
-        while (*p && (q || (*p != ' ' && *p != '\t'))) {
-            if (q) {
-                if (*p == q) q = 0; else word[k++] = *p;
-            } else if (*p == '\'' || *p == '"') {
-                q = *p;
-            } else {
-                word[k++] = *p;
-            }
-            p++;
-        }
-        word[k] = '\0';
-
-        if (n + 2 > cap) {
-            char **bigger = realloc(w, cap * 2 * sizeof *w);
-            if (bigger == NULL) { free(word); goto fail; }
-            w = bigger;
-            cap *= 2;
-        }
-        w[n++] = word;
+/* Print text inside single quotes so it can be typed back in, like bash:
+ * a ' inside becomes '\''  (close the quote, a plain ', open it again). */
+static void print_single_quoted(const char *s) {
+    putchar('\'');
+    for (; *s; s++) {
+        if (*s == '\'') fputs("'\\''", stdout);
+        else putchar(*s);
     }
-    w[n] = NULL;
-    if (count) *count = n;
-    return w;
-
-fail:
-    w[n] = NULL;
-    free_argv(w);
-    return NULL;
+    putchar('\'');
 }
 
 /* =====================================================================
@@ -244,9 +209,11 @@ static int buf_add(Buf *b, const char *s, size_t n) {
     return 0;
 }
 
-/* Expand $NAME, ${NAME}, $? and \$ inside one word. Returns the new word
+/* Expand $NAME, ${NAME} and $? inside one word. Returns the new word
  * (malloc'd) or NULL after printing an error. *expanded is set to 1 if any
- * variable was substituted. An unknown variable becomes an empty string. */
+ * variable was substituted. An unknown variable becomes an empty string.
+ * The tokenizer marks quoted characters (see tokenizer.h): \$ is a plain
+ * dollar sign and \\ is a plain backslash. */
 static char *expand_word(const char *w, int *expanded) {
     Buf b = {NULL, 0, 0};
     const char *p = w;
@@ -256,6 +223,9 @@ static char *expand_word(const char *w, int *expanded) {
     while (*p) {
         if (p[0] == '\\' && p[1] == '$') {            /* \$ is a literal dollar */
             if (buf_add(&b, "$", 1)) goto oom;
+            p += 2;
+        } else if (p[0] == '\\' && p[1] == '\\') {    /* \\ is a literal backslash */
+            if (buf_add(&b, "\\", 1)) goto oom;
             p += 2;
         } else if (p[0] == '$' && p[1] == '?') {      /* $? = last exit status */
             char num[16];
@@ -330,21 +300,23 @@ void commands_cleanup(void) {
 }
 
 /* If argv[0] is an alias, return a NEW argv with the alias text spliced in
- * (the caller frees it). An alias is expanded at most once per name, so
- * `alias ls='ls -l'` works and `a -> b -> a` cannot loop forever.
- * Returns NULL only if out of memory. */
+ * (the caller frees it). The alias text is cut into words by the same
+ * tokenizer as a typed line, so quotes inside an alias work the same way.
+ * An alias is expanded at most once per name, so `alias ls='ls -l'` works
+ * and `a -> b -> a` cannot loop forever.
+ * Returns NULL after printing an error. */
 static char **expand_alias(char **argv) {
     size_t n = 0;
     while (argv[n] != NULL) n++;
 
     char **cur = malloc((n + 1) * sizeof *cur);
-    if (cur == NULL) return NULL;
+    if (cur == NULL) goto oom;
+    cur[0] = NULL;
     for (size_t i = 0; i < n; i++) {
         cur[i] = strdup(argv[i]);
-        if (cur[i] == NULL) { cur[i] = NULL; free_argv(cur); return NULL; }
         cur[i + 1] = NULL;
+        if (cur[i] == NULL) goto oom;
     }
-    cur[n] = NULL;
 
     const char *seen[MAX_ALIAS_DEPTH];
     int depth = 0;
@@ -358,72 +330,57 @@ static char **expand_alias(char **argv) {
         if (repeat) break;
         seen[depth++] = name;
 
-        size_t wc = 0;
-        char **words = split_words(g_aliases[idx].value, &wc);
-        if (words == NULL) { free_argv(cur); return NULL; }
+        TokenList t;
+        if (tokenize(g_aliases[idx].value, &t) != 0) goto fail;
+        for (size_t i = 0; i < t.count; i++) {
+            if (t.items[i].type != TOK_WORD) {    /* the parser does not exist yet */
+                fprintf(stderr, "barsheyl: %s: `%s' inside an alias is not supported yet\n",
+                        name, t.items[i].text);
+                free_tokens(&t);
+                goto fail;
+            }
+        }
 
-        size_t rest = 0;
+        size_t wc = t.count, rest = 0;
         while (cur[1 + rest] != NULL) rest++;
         char **next = malloc((wc + rest + 1) * sizeof *next);
-        if (next == NULL) { free_argv(words); free_argv(cur); return NULL; }
-        for (size_t i = 0; i < wc; i++) next[i] = words[i];
+        if (next == NULL) { free_tokens(&t); goto oom; }
+        for (size_t i = 0; i < wc; i++) next[i] = t.items[i].text;
         for (size_t i = 0; i < rest; i++) next[wc + i] = cur[1 + i];
         next[wc + rest] = NULL;
 
-        free(cur[0]);   /* old command word */
-        free(cur);      /* old array shell; its other words moved to next */
-        free(words);    /* array shell; words moved to next */
+        free(cur[0]);     /* old command word */
+        free(cur);        /* old array shell; its other words moved to next */
+        free(t.items);    /* token array shell; its words moved to next */
         cur = next;
     }
     return cur;
-}
 
-/* Read one alias argument. Normally that is argv[*i], but an unquoted-space
- * tokenizer splits  ll='ls -l'  into  ll='ls  and  -l'  , so when a value
- * opens a quote that is not closed, glue the following arguments back on.
- * Returns a malloc'd string (advances *i), or NULL on error/out of memory. */
-static char *collect_quoted_arg(char **argv, size_t *i, int *unterminated) {
-    const char *a = argv[*i];
-    const char *eq = strchr(a, '=');
-    char quote = (eq && (eq[1] == '\'' || eq[1] == '"')) ? eq[1] : 0;
-    size_t eq_off = eq ? (size_t)(eq - a) : 0;
-
-    char *buf = strdup(a);
-    if (buf == NULL) return NULL;
-    while (quote && strchr(buf + eq_off + 2, quote) == NULL && argv[*i + 1] != NULL) {
-        size_t len = strlen(buf);
-        const char *more = argv[*i + 1];
-        char *bigger = realloc(buf, len + strlen(more) + 2);
-        if (bigger == NULL) { free(buf); return NULL; }
-        buf = bigger;
-        buf[len] = ' ';
-        strcpy(buf + len + 1, more);
-        (*i)++;
-    }
-    if (quote && strchr(buf + eq_off + 2, quote) == NULL) *unterminated = 1;
-    return buf;
+oom:
+    fprintf(stderr, "barsheyl: alias: out of memory\n");
+fail:
+    free_argv(cur);
+    return NULL;
 }
 
 /* ---------- alias ---------- */
+/* The tokenizer has already removed the quotes, so  alias ll='ls -l'
+ * arrives here as one word:  ll=ls -l  */
 static int bi_alias(char **argv) {
     if (argv[1] == NULL) {                       /* list every alias */
-        for (size_t i = 0; i < g_alias_count; i++)
-            printf("alias %s='%s'\n", g_aliases[i].name, g_aliases[i].value);
+        for (size_t i = 0; i < g_alias_count; i++) {
+            printf("alias %s=", g_aliases[i].name);
+            print_single_quoted(g_aliases[i].value);
+            putchar('\n');
+        }
         return 0;
     }
     int status = 0;
     for (size_t i = 1; argv[i] != NULL; i++) {
-        int unterminated = 0;
-        char *arg = collect_quoted_arg(argv, &i, &unterminated);
+        char *arg = strdup(argv[i]);             /* a copy we can split at '=' */
         if (arg == NULL) {
             fprintf(stderr, "barsheyl: alias: out of memory\n");
             return 1;
-        }
-        if (unterminated) {
-            fprintf(stderr, "barsheyl: alias: unterminated quote\n");
-            status = 1;
-            free(arg);
-            continue;
         }
 
         char *eq = strchr(arg, '=');
@@ -433,7 +390,9 @@ static int bi_alias(char **argv) {
                 fprintf(stderr, "barsheyl: alias: %s: not found\n", arg);
                 status = 1;
             } else {
-                printf("alias %s='%s'\n", g_aliases[idx].name, g_aliases[idx].value);
+                printf("alias %s=", g_aliases[idx].name);
+                print_single_quoted(g_aliases[idx].value);
+                putchar('\n');
             }
             free(arg);
             continue;
@@ -441,12 +400,7 @@ static int bi_alias(char **argv) {
 
         *eq = '\0';                              /* split NAME=VALUE */
         const char *name = arg;
-        char *value = eq + 1;
-        size_t vlen = strlen(value);
-        if (vlen >= 2 && (value[0] == '\'' || value[0] == '"') && value[vlen - 1] == value[0]) {
-            value[vlen - 1] = '\0';              /* strip matching outer quotes */
-            value++;
-        }
+        const char *value = eq + 1;
         if (!valid_alias_name(name)) {
             fprintf(stderr, "barsheyl: alias: `%s': invalid alias name\n", name);
             status = 1;
@@ -494,47 +448,26 @@ static int parse_assignment(const char *word, size_t *name_len) {
     return 1;
 }
 
-/* "text" or 'text' -> text (only when the same quote opens and closes). */
-static char *strip_outer_quotes(char *value) {
-    size_t len = strlen(value);
-    if (len >= 2 && (value[0] == '\'' || value[0] == '"') && value[len - 1] == value[0]) {
-        value[len - 1] = '\0';
-        return value + 1;
-    }
-    return value;
-}
-
 /* Apply NAME=value words starting at argv[start]. With dry=1 nothing is stored
  * and nothing is printed: it only reports (return 1) whether some word is not
  * a valid assignment. `who` names the command in error messages. */
 static int apply_assignments(char **argv, size_t start, int dry, const char *who) {
     int status = 0;
     for (size_t i = start; argv[i] != NULL; i++) {
-        int unterminated = 0;
-        char *arg = collect_quoted_arg(argv, &i, &unterminated);
-        if (arg == NULL) {
-            if (!dry) fprintf(stderr, "barsheyl: %s: out of memory\n", who);
-            return 1;
-        }
         size_t nlen = 0;
-        if (unterminated || !parse_assignment(arg, &nlen)) {
-            if (!dry)
-                fprintf(stderr, unterminated ? "barsheyl: %s: unterminated quote\n"
-                                             : "barsheyl: %s: `%s': expected NAME=value\n",
-                        who, arg);
-            free(arg);
+        if (!parse_assignment(argv[i], &nlen)) {
             if (dry) return 1;
+            fprintf(stderr, "barsheyl: %s: `%s': expected NAME=value\n", who, argv[i]);
             status = 1;
             continue;
         }
-        if (!dry) {
-            arg[nlen] = '\0';                          /* split NAME / value */
-            if (set_var(arg, strip_outer_quotes(arg + nlen + 1)) != 0) {
-                fprintf(stderr, "barsheyl: %s: out of memory\n", who);
-                status = 1;
-            }
+        if (dry) continue;
+        char *name = strndup(argv[i], nlen);           /* NAME part of NAME=value */
+        if (name == NULL || set_var(name, argv[i] + nlen + 1) != 0) {
+            fprintf(stderr, "barsheyl: %s: out of memory\n", who);
+            status = 1;
         }
-        free(arg);
+        free(name);
     }
     return status;
 }
@@ -566,41 +499,33 @@ static int bi_unset(char **argv) {
 /* ---------- export ---------- */
 static int bi_export(char **argv) {
     if (argv[1] == NULL) {                             /* list exported variables */
-        for (size_t i = 0; i < g_var_count; i++)
-            if (g_vars[i].exported)
-                printf("export %s='%s'\n", g_vars[i].name, g_vars[i].value);
+        for (size_t i = 0; i < g_var_count; i++) {
+            if (g_vars[i].exported) {
+                printf("export %s=", g_vars[i].name);
+                print_single_quoted(g_vars[i].value);
+                putchar('\n');
+            }
+        }
         return 0;
     }
     int status = 0;
     for (size_t i = 1; argv[i] != NULL; i++) {
-        int unterminated = 0;
-        char *arg = collect_quoted_arg(argv, &i, &unterminated);
-        if (arg == NULL) {
-            fprintf(stderr, "barsheyl: export: out of memory\n");
-            return 1;
-        }
-        if (unterminated) {
-            fprintf(stderr, "barsheyl: export: unterminated quote\n");
+        const char *eq = strchr(argv[i], '=');
+        size_t nlen = eq ? (size_t)(eq - argv[i]) : strlen(argv[i]);
+        if (!valid_var_name(argv[i], nlen)) {
+            fprintf(stderr, "barsheyl: export: `%s': not a valid identifier\n", argv[i]);
             status = 1;
-            free(arg);
             continue;
         }
-        char *eq = strchr(arg, '=');
-        size_t nlen = eq ? (size_t)(eq - arg) : strlen(arg);
-        if (!valid_var_name(arg, nlen)) {
-            fprintf(stderr, "barsheyl: export: `%s': not a valid identifier\n", arg);
+        char *name = strndup(argv[i], nlen);           /* NAME part of NAME[=value] */
+        int bad = (name == NULL);
+        if (!bad && eq != NULL) bad = set_var(name, eq + 1);
+        if (!bad) bad = export_var(name);
+        if (bad) {
+            fprintf(stderr, "barsheyl: export: out of memory\n");
             status = 1;
-        } else {
-            arg[nlen] = '\0';                          /* split NAME / value */
-            int bad = 0;
-            if (eq != NULL) bad = set_var(arg, strip_outer_quotes(eq + 1));
-            if (!bad) bad = export_var(arg);
-            if (bad) {
-                fprintf(stderr, "barsheyl: export: out of memory\n");
-                status = 1;
-            }
         }
-        free(arg);
+        free(name);
     }
     return status;
 }
@@ -702,7 +627,9 @@ static const Builtin g_builtins[] = {
 };
 
 const Builtin *builtin_list(size_t *count) {
-    if (count) *count = sizeof g_builtins / sizeof g_builtins[0];
+    if (count != NULL) {
+        *count = sizeof (g_builtins)/ sizeof(g_builtins[0]);
+    }
     return g_builtins;
 }
 
@@ -747,8 +674,7 @@ int run_command(char **argv) {
     /* Step 1: alias. The first word is swapped for the alias text. */
     if (find_alias(argv[0]) >= 0) {
         aliased = expand_alias(argv);
-        if (aliased == NULL) {
-            fprintf(stderr, "barsheyl: alias: out of memory\n");
+        if (aliased == NULL) {                /* expand_alias printed the error */
             g_last_status = status = 1;
             goto done;
         }
@@ -757,16 +683,15 @@ int run_command(char **argv) {
     }
 
     /* Step 2: variables. $NAME, ${NAME} and $? become their values.
-     * The alias command is skipped so alias text stays literal until used. */
-    if (strcmp(argv[0], "alias") != 0) {
-        expanded = expand_argv(argv);
-        if (expanded == NULL) {
-            g_last_status = status = 1;
-            goto done;
-        }
-        argv = expanded;
-        if (argv[0] == NULL) goto done;       /* every word was an unset variable */
+     * Quoting decides when: alias x='echo $HOME' keeps $HOME for later
+     * (the tokenizer marked it \$), alias x="echo $HOME" expands it now. */
+    expanded = expand_argv(argv);
+    if (expanded == NULL) {
+        g_last_status = status = 1;
+        goto done;
     }
+    argv = expanded;
+    if (argv[0] == NULL) goto done;           /* every word was an unset variable */
 
     /* Step 3: a line like  NAME=value  stores a variable. */
     if (parse_assignment(argv[0], &name_len)) {

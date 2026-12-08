@@ -1,8 +1,19 @@
 CC = gcc
 CFLAGS = -std=c11 -Wall -Wextra -Wpedantic -g
 
-barsheyl_test: commands.c test_main.c commands.h
-	$(CC) $(CFLAGS) -o $@ commands.c test_main.c
+SRCS = main.c commands.c tokenizer.c menu.c
+HDRS = commands.h tokenizer.h menu.h
+
+barsheyl: $(SRCS) $(HDRS)
+	$(CC) $(CFLAGS) -o $@ $(SRCS)
+
+test_tokenizer: tokenizer.c test_tokenizer.c tokenizer.h
+	$(CC) $(CFLAGS) -o $@ tokenizer.c test_tokenizer.c
+
+test: test_tokenizer
+	./test_tokenizer
 
 clean:
-	rm -f barsheyl_test
+	rm -f barsheyl barsheyl_test test_tokenizer
+
+.PHONY: test clean
