@@ -4,6 +4,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,9 +19,7 @@ static int g_last_status = 0;
 int shell_should_exit(void) { return g_should_exit; }
 int shell_exit_code(void)   { return g_exit_code; }
 
-/* =====================================================================
- * Small helpers
- * ===================================================================== */
+//small helper even tho its mad code like wth
 
 static void free_argv(char **v) {
     if (v == NULL) return;
@@ -28,8 +27,7 @@ static void free_argv(char **v) {
     free(v);
 }
 
-/* Print text inside single quotes so it can be typed back in, like bash:
- * a ' inside becomes '\''  (close the quote, a plain ', open it again). */
+//print texts in single quotes
 static void print_single_quoted(const char *s) {
     putchar('\'');
     for (; *s; s++) {
@@ -39,9 +37,7 @@ static void print_single_quoted(const char *s) {
     putchar('\'');
 }
 
-/* =====================================================================
- * Alias table  (alias, unalias, and expansion before a command runs)
- * ===================================================================== */
+//alias table
 
 #define MAX_ALIAS_DEPTH 10
 
@@ -64,7 +60,7 @@ static int valid_alias_name(const char *name) {
     return strcmp(name, "alias") != 0 && strcmp(name, "unalias") != 0;
 }
 
-/* Create or replace an alias. Returns 0 on success, 1 if out of memory. */
+
 static int set_alias(const char *name, const char *value) {
     char *v = strdup(value);
     if (v == NULL) return 1;
@@ -76,7 +72,7 @@ static int set_alias(const char *name, const char *value) {
     }
     char *n = strdup(name);
     Alias *bigger = realloc(g_aliases, (g_alias_count + 1) * sizeof *g_aliases);
-    if (bigger != NULL) g_aliases = bigger;   /* keep the pointer valid even if strdup failed */
+    if (bigger != NULL) g_aliases = bigger;   //pointer will stay valid
     if (n == NULL || bigger == NULL) { free(v); free(n); return 1; }
     g_aliases[g_alias_count].name = n;
     g_aliases[g_alias_count].value = v;
@@ -91,9 +87,6 @@ static void remove_alias(size_t idx) {
     g_alias_count--;
 }
 
-/* =====================================================================
- * Variables: storage and expansion ($NAME, ${NAME}, $?)
- * ===================================================================== */
 
 typedef struct { char *name; char *value; int exported; } Var;
 static Var *g_vars = NULL;
@@ -118,7 +111,7 @@ static int find_var_n(const char *name, size_t len) {
 }
 static int find_var(const char *name) { return find_var_n(name, strlen(name)); }
 
-/* Value of a variable: shell variables first, then the environment, else "". */
+
 static const char *lookup_var_n(const char *name, size_t len) {
     int idx = find_var_n(name, len);
     if (idx >= 0) return g_vars[idx].value;
@@ -132,9 +125,7 @@ static const char *lookup_var_n(const char *name, size_t len) {
     return "";
 }
 
-/* Store NAME=value. A variable that is exported (or already in the environment)
- * also updates the environment, so programs we run see the change.
- * Returns 0, or 1 if out of memory. */
+//storing name value
 static int set_var(const char *name, const char *value) {
     int idx = find_var(name);
     int exported = (idx >= 0 && g_vars[idx].exported) || getenv(name) != NULL;
@@ -147,7 +138,7 @@ static int set_var(const char *name, const char *value) {
     } else {
         char *n = strdup(name);
         Var *bigger = realloc(g_vars, (g_var_count + 1) * sizeof *g_vars);
-        if (bigger != NULL) g_vars = bigger;   /* keep the pointer valid even if strdup failed */
+        if (bigger != NULL) g_vars = bigger;  
         if (n == NULL || bigger == NULL) { free(v); free(n); return 1; }
         g_vars[g_var_count].name = n;
         g_vars[g_var_count].value = v;
@@ -163,8 +154,8 @@ static int export_var(const char *name) {
     int idx = find_var(name);
     if (idx < 0) {
         const char *e = getenv(name);
-        if (e == NULL) return 0;              /* not set anywhere: nothing to export yet */
-        return set_var(name, e);              /* already in the environment: track it */
+        if (e == NULL) return 0;            
+        return set_var(name, e);             
     }
     g_vars[idx].exported = 1;
     return setenv(name, g_vars[idx].value, 1) != 0;
@@ -191,7 +182,7 @@ static void free_vars(void) {
     g_var_count = 0;
 }
 
-/* A growing string, so a word can get longer when a variable is substituted. */
+
 typedef struct { char *data; size_t len, cap; } Buf;
 
 static int buf_add(Buf *b, const char *s, size_t n) {
@@ -209,11 +200,7 @@ static int buf_add(Buf *b, const char *s, size_t n) {
     return 0;
 }
 
-/* Expand $NAME, ${NAME} and $? inside one word. Returns the new word
- * (malloc'd) or NULL after printing an error. *expanded is set to 1 if any
- * variable was substituted. An unknown variable becomes an empty string.
- * The tokenizer marks quoted characters (see tokenizer.h): \$ is a plain
- * dollar sign and \\ is a plain backslash. */
+
 static char *expand_word(const char *w, int *expanded) {
     Buf b = {NULL, 0, 0};
     const char *p = w;
@@ -221,23 +208,23 @@ static char *expand_word(const char *w, int *expanded) {
     if (buf_add(&b, "", 0)) goto oom;
 
     while (*p) {
-        if (p[0] == '\\' && p[1] == '$') {            /* \$ is a literal dollar */
+        if (p[0] == '\\' && p[1] == '$') {            
             if (buf_add(&b, "$", 1)) goto oom;
             p += 2;
-        } else if (p[0] == '\\' && p[1] == '\\') {    /* \\ is a literal backslash */
+        } else if (p[0] == '\\' && p[1] == '\\') {   
             if (buf_add(&b, "\\", 1)) goto oom;
             p += 2;
-        } else if (p[0] == '$' && p[1] == '?') {      /* $? = last exit status */
+        } else if (p[0] == '$' && p[1] == '?') {      
             char num[16];
             snprintf(num, sizeof num, "%d", g_last_status);
             if (buf_add(&b, num, strlen(num))) goto oom;
             *expanded = 1;
             p += 2;
-        } else if (p[0] == '$' && p[1] == '{') {      /* ${NAME} */
+        } else if (p[0] == '$' && p[1] == '{') {      
             const char *close = strchr(p + 2, '}');
             size_t len = close ? (size_t)(close - (p + 2)) : 0;
             if (close == NULL || !valid_var_name(p + 2, len)) {
-                fprintf(stderr, "barsheyl: %s: bad substitution\n", w);
+                fprintf(stderr, "barsheyl: %s: bad substitution >:(\n", w); //bad sub
                 free(b.data);
                 return NULL;
             }
@@ -245,14 +232,14 @@ static char *expand_word(const char *w, int *expanded) {
             if (buf_add(&b, val, strlen(val))) goto oom;
             *expanded = 1;
             p = close + 1;
-        } else if (p[0] == '$' && is_name_start((unsigned char)p[1])) {   /* $NAME */
+        } else if (p[0] == '$' && is_name_start((unsigned char)p[1])) {   
             const char *q = p + 1;
             while (is_name_char((unsigned char)*q)) q++;
             const char *val = lookup_var_n(p + 1, (size_t)(q - (p + 1)));
             if (buf_add(&b, val, strlen(val))) goto oom;
             *expanded = 1;
             p = q;
-        } else {                                       /* ordinary character (a lone $ too) */
+        } else {                                      
             if (buf_add(&b, p, 1)) goto oom;
             p++;
         }
@@ -261,19 +248,17 @@ static char *expand_word(const char *w, int *expanded) {
 
 oom:
     free(b.data);
-    fprintf(stderr, "barsheyl: out of memory\n");
+    fprintf(stderr, "barsheyl: out of memory o-o\n");
     return NULL;
 }
 
-/* Expand variables in every word. A word that was nothing but an unset
- * variable ($NOPE) disappears, as in bash. Returns a NEW argv (free with
- * free_argv), or NULL after printing an error. */
+//expanding variables in every word
 static char **expand_argv(char **argv) {
     size_t n = 0;
     while (argv[n] != NULL) n++;
     char **out = malloc((n + 1) * sizeof *out);
     if (out == NULL) {
-        fprintf(stderr, "barsheyl: out of memory\n");
+        fprintf(stderr, "barsheyl: out of memory o-o\n");
         return NULL;
     }
     size_t k = 0;
@@ -299,75 +284,59 @@ void commands_cleanup(void) {
     free_vars();
 }
 
-/* If argv[0] is an alias, return a NEW argv with the alias text spliced in
- * (the caller frees it). The alias text is cut into words by the same
- * tokenizer as a typed line, so quotes inside an alias work the same way.
- * An alias is expanded at most once per name, so `alias ls='ls -l'` works
- * and `a -> b -> a` cannot loop forever.
- * Returns NULL after printing an error. */
-static char **expand_alias(char **argv) {
-    size_t n = 0;
-    while (argv[n] != NULL) n++;
 
-    char **cur = malloc((n + 1) * sizeof *cur);
-    if (cur == NULL) goto oom;
-    cur[0] = NULL;
-    for (size_t i = 0; i < n; i++) {
-        cur[i] = strdup(argv[i]);
-        cur[i + 1] = NULL;
-        if (cur[i] == NULL) goto oom;
-    }
+/* Copy the tokens of `in` to `out`, replacing each alias that sits where a
+ * command name goes (the start of the line, or right after | or ;). The
+ * alias text goes through the tokenizer, so it can hold quotes and even
+ * | ; < >, and an alias inside an alias is expanded too. `seen` lists the
+ * aliases already being expanded, so `alias ls='ls -l'` works and
+ * `a -> b -> a` cannot loop forever. Returns 0, or 1 after printing an error. */
+static int expand_aliases_in(const TokenList *in, TokenList *out,
+                             const char **seen, int depth) {
+    for (size_t i = 0; i < in->count; i++) {
+        const Token *tok = &in->items[i];
+        TokenType before = out->count ? out->items[out->count - 1].type : TOK_SEMI;
+        int command_position = (before == TOK_PIPE || before == TOK_SEMI);
 
-    const char *seen[MAX_ALIAS_DEPTH];
-    int depth = 0;
-    while (depth < MAX_ALIAS_DEPTH && cur[0] != NULL) {
-        int idx = find_alias(cur[0]);
-        if (idx < 0) break;
-        const char *name = g_aliases[idx].name;
-        int repeat = 0;
-        for (int d = 0; d < depth; d++)
-            if (seen[d] == name) repeat = 1;
-        if (repeat) break;
-        seen[depth++] = name;
+        int idx = -1;
+        if (command_position && tok->type == TOK_WORD && !tok->quoted && depth < MAX_ALIAS_DEPTH)
+            idx = find_alias(tok->text);
+        for (int d = 0; idx >= 0 && d < depth; d++)
+            if (seen[d] == g_aliases[idx].name) idx = -1;   /* already expanding it */
 
-        TokenList t;
-        if (tokenize(g_aliases[idx].value, &t) != 0) goto fail;
-        for (size_t i = 0; i < t.count; i++) {
-            if (t.items[i].type != TOK_WORD) {    /* the parser does not exist yet */
-                fprintf(stderr, "barsheyl: %s: `%s' inside an alias is not supported yet\n",
-                        name, t.items[i].text);
-                free_tokens(&t);
-                goto fail;
+        if (idx < 0) {                                       /* not an alias: copy it */
+            if (token_list_add(out, tok) != 0) {
+                fprintf(stderr, "barsheyl: alias: out of memory o-o\n");
+                return 1;
             }
+            continue;
         }
 
-        size_t wc = t.count, rest = 0;
-        while (cur[1 + rest] != NULL) rest++;
-        char **next = malloc((wc + rest + 1) * sizeof *next);
-        if (next == NULL) { free_tokens(&t); goto oom; }
-        for (size_t i = 0; i < wc; i++) next[i] = t.items[i].text;
-        for (size_t i = 0; i < rest; i++) next[wc + i] = cur[1 + i];
-        next[wc + rest] = NULL;
-
-        free(cur[0]);     /* old command word */
-        free(cur);        /* old array shell; its other words moved to next */
-        free(t.items);    /* token array shell; its words moved to next */
-        cur = next;
+        TokenList sub;                                       /* the alias's own tokens */
+        if (tokenize(g_aliases[idx].value, &sub) != 0) return 1;
+        seen[depth] = g_aliases[idx].name;
+        int bad = expand_aliases_in(&sub, out, seen, depth + 1);
+        free_tokens(&sub);
+        if (bad) return 1;
     }
-    return cur;
-
-oom:
-    fprintf(stderr, "barsheyl: alias: out of memory\n");
-fail:
-    free_argv(cur);
-    return NULL;
+    return 0;
 }
 
-/* ---------- alias ---------- */
-/* The tokenizer has already removed the quotes, so  alias ll='ls -l'
- * arrives here as one word:  ll=ls -l  */
+int expand_aliases(const TokenList *in, TokenList *out) {
+    out->items = NULL;
+    out->count = 0;
+    out->cap = 0;
+    const char *seen[MAX_ALIAS_DEPTH];
+    if (expand_aliases_in(in, out, seen, 0) != 0) {
+        free_tokens(out);
+        return 1;
+    }
+    return 0;
+}
+
+//ALIAS
 static int bi_alias(char **argv) {
-    if (argv[1] == NULL) {                       /* list every alias */
+    if (argv[1] == NULL) {                   
         for (size_t i = 0; i < g_alias_count; i++) {
             printf("alias %s=", g_aliases[i].name);
             print_single_quoted(g_aliases[i].value);
@@ -377,17 +346,17 @@ static int bi_alias(char **argv) {
     }
     int status = 0;
     for (size_t i = 1; argv[i] != NULL; i++) {
-        char *arg = strdup(argv[i]);             /* a copy we can split at '=' */
+        char *arg = strdup(argv[i]);             
         if (arg == NULL) {
-            fprintf(stderr, "barsheyl: alias: out of memory\n");
+            fprintf(stderr, "barsheyl: alias: out of memory (－_－) zzZ\n");
             return 1;
         }
 
         char *eq = strchr(arg, '=');
-        if (eq == NULL) {                        /* alias name -> show one */
+        if (eq == NULL) {                       
             int idx = find_alias(arg);
             if (idx < 0) {
-                fprintf(stderr, "barsheyl: alias: %s: not found\n", arg);
+                fprintf(stderr, "barsheyl: alias: %s: not found (－_－) zzZ\n", arg);
                 status = 1;
             } else {
                 printf("alias %s=", g_aliases[idx].name);
@@ -402,10 +371,10 @@ static int bi_alias(char **argv) {
         const char *name = arg;
         const char *value = eq + 1;
         if (!valid_alias_name(name)) {
-            fprintf(stderr, "barsheyl: alias: `%s': invalid alias name\n", name);
+            fprintf(stderr, "barsheyl: alias: `%s': invalid alias name ٩(◕‿◕)۶\n", name);
             status = 1;
         } else if (set_alias(name, value) != 0) {
-            fprintf(stderr, "barsheyl: alias: out of memory\n");
+            fprintf(stderr, "barsheyl: alias: out of memory (－_－) zzZ\n");
             status = 1;
         }
         free(arg);
@@ -413,7 +382,7 @@ static int bi_alias(char **argv) {
     return status;
 }
 
-/* ---------- unalias ---------- */
+
 static int bi_unalias(char **argv) {
     if (argv[1] == NULL) {
         fprintf(stderr, "barsheyl: unalias: usage: unalias [-a] name [name ...]\n");
@@ -427,7 +396,7 @@ static int bi_unalias(char **argv) {
     for (size_t i = 1; argv[i] != NULL; i++) {
         int idx = find_alias(argv[i]);
         if (idx < 0) {
-            fprintf(stderr, "barsheyl: unalias: %s: not found\n", argv[i]);
+            fprintf(stderr, "barsheyl: unalias: %s: not found (－_－) zzZ\n", argv[i]);
             status = 1;
         } else {
             remove_alias((size_t)idx);
@@ -436,11 +405,8 @@ static int bi_unalias(char **argv) {
     return status;
 }
 
-/* =====================================================================
- * Variable commands: set, unset, export, and plain NAME=value
- * ===================================================================== */
 
-/* Is this word NAME=something? On success *name_len = length of NAME. */
+
 static int parse_assignment(const char *word, size_t *name_len) {
     const char *eq = strchr(word, '=');
     if (eq == NULL || !valid_var_name(word, (size_t)(eq - word))) return 0;
@@ -448,9 +414,7 @@ static int parse_assignment(const char *word, size_t *name_len) {
     return 1;
 }
 
-/* Apply NAME=value words starting at argv[start]. With dry=1 nothing is stored
- * and nothing is printed: it only reports (return 1) whether some word is not
- * a valid assignment. `who` names the command in error messages. */
+
 static int apply_assignments(char **argv, size_t start, int dry, const char *who) {
     int status = 0;
     for (size_t i = start; argv[i] != NULL; i++) {
@@ -462,9 +426,9 @@ static int apply_assignments(char **argv, size_t start, int dry, const char *who
             continue;
         }
         if (dry) continue;
-        char *name = strndup(argv[i], nlen);           /* NAME part of NAME=value */
+        char *name = strndup(argv[i], nlen);           
         if (name == NULL || set_var(name, argv[i] + nlen + 1) != 0) {
-            fprintf(stderr, "barsheyl: %s: out of memory\n", who);
+            fprintf(stderr, "barsheyl: %s: out of memory (ᗒᗣᗕ)՞\n", who);
             status = 1;
         }
         free(name);
@@ -472,9 +436,9 @@ static int apply_assignments(char **argv, size_t start, int dry, const char *who
     return status;
 }
 
-/* ---------- set ---------- */
+//set
 static int bi_set(char **argv) {
-    if (argv[1] == NULL) {                             /* list every variable */
+    if (argv[1] == NULL) {                             //lisiting every variable
         for (size_t i = 0; i < g_var_count; i++)
             printf("%s=%s\n", g_vars[i].name, g_vars[i].value);
         return 0;
@@ -482,12 +446,12 @@ static int bi_set(char **argv) {
     return apply_assignments(argv, 1, 0, "set");
 }
 
-/* ---------- unset ---------- */
+//unset
 static int bi_unset(char **argv) {
     int status = 0;
     for (size_t i = 1; argv[i] != NULL; i++) {
         if (!valid_var_name(argv[i], strlen(argv[i]))) {
-            fprintf(stderr, "barsheyl: unset: `%s': not a valid name\n", argv[i]);
+            fprintf(stderr, "barsheyl: unset: `%s': not a valid name (ᗒᗣᗕ)՞\n", argv[i]);
             status = 1;
         } else {
             unset_var(argv[i]);
@@ -496,9 +460,9 @@ static int bi_unset(char **argv) {
     return status;
 }
 
-/* ---------- export ---------- */
+//exporting
 static int bi_export(char **argv) {
-    if (argv[1] == NULL) {                             /* list exported variables */
+    if (argv[1] == NULL) {                             
         for (size_t i = 0; i < g_var_count; i++) {
             if (g_vars[i].exported) {
                 printf("export %s=", g_vars[i].name);
@@ -513,7 +477,7 @@ static int bi_export(char **argv) {
         const char *eq = strchr(argv[i], '=');
         size_t nlen = eq ? (size_t)(eq - argv[i]) : strlen(argv[i]);
         if (!valid_var_name(argv[i], nlen)) {
-            fprintf(stderr, "barsheyl: export: `%s': not a valid identifier\n", argv[i]);
+            fprintf(stderr, "barsheyl: export: `%s': not a valid identifier ⊙▂⊙\n", argv[i]);
             status = 1;
             continue;
         }
@@ -522,7 +486,7 @@ static int bi_export(char **argv) {
         if (!bad && eq != NULL) bad = set_var(name, eq + 1);
         if (!bad) bad = export_var(name);
         if (bad) {
-            fprintf(stderr, "barsheyl: export: out of memory\n");
+            fprintf(stderr, "barsheyl: export: out of memory (ᗒᗣᗕ)՞ \n");
             status = 1;
         }
         free(name);
@@ -530,13 +494,13 @@ static int bi_export(char **argv) {
     return status;
 }
 
-/* ---------- Command 1: exit ---------- */
+//exit
 static int bi_exit(char **argv) {
     int code = g_last_status;                
     if (argv[1] != NULL) {
         if (argv[2] != NULL) {
-            fprintf(stderr, "barsheyl: exit: too many arguments\n");
-            return 1;                         /* shell stays alive */
+            fprintf(stderr, "barsheyl: exit: too many arguments (┳Д┳)\n");
+            return 1;                        //so the shell doesnt die on me fr
         }
         char *end = NULL;
         errno = 0;
@@ -552,24 +516,24 @@ static int bi_exit(char **argv) {
     return code;
 }
 
-/* ---------- Command 2: cd ---------- */
+//change directory 
 static int bi_cd(char **argv) {
     if (argv[1] != NULL && argv[2] != NULL) {
-        fprintf(stderr, "barsheyl: cd: too many arguments\n");
+        fprintf(stderr, "barsheyl: cd: too many arguments...chill out (┳Д┳)\n");
         return 1;
     }
     const char *target = argv[1];
     int print_dir = 0;
-    if (target == NULL) {                     /* "cd" alone goes home */
+    if (target == NULL) {                     //cd alone goes HOME
         target = getenv("HOME");
         if (target == NULL || *target == '\0') {
-            fprintf(stderr, "barsheyl: cd: HOME not set\n");
+            fprintf(stderr, "barsheyl: cd: HOME not set!!\n");
             return 1;
         }
-    } else if (strcmp(target, "-") == 0) {    /* "cd -" goes to previous dir */
+    } else if (strcmp(target, "-") == 0) {    // cd + whatever directory u wanna go in
         target = getenv("OLDPWD");
         if (target == NULL || *target == '\0') {
-            fprintf(stderr, "barsheyl: cd: OLDPWD not set\n");
+            fprintf(stderr, "barsheyl: cd: OLDPWD not set!!\n");
             return 1;
         }
         print_dir = 1;
@@ -591,9 +555,7 @@ static int bi_cd(char **argv) {
     return 0;
 }
 
-/* =====================================================================
- * help  (prints the command menu from the same table the front page uses)
- * ===================================================================== */
+ //prints the command menu for BARSHEYL YIPEE!
 static int bi_help(char **argv) {
     (void)argv;
     size_t n;
@@ -633,26 +595,19 @@ const Builtin *builtin_list(size_t *count) {
     return g_builtins;
 }
 
-/* ---------- Command 3: run any external program ---------- */
+//running commands
+
+void set_last_status(int status) { g_last_status = status; }
+
 static int decode_status(int status) {
     if (WIFEXITED(status))   return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return 1;
 }
 
-static int run_external(char **argv) {
-    pid_t pid = fork();
-    if (pid < 0) {
-        fprintf(stderr, "barsheyl: fork: %s\n", strerror(errno));
-        return 1;
-    }
-    if (pid == 0) {                           //child funtion
-        execvp(argv[0], argv);
-        fprintf(stderr, "barsheyl: %s: %s\n", argv[0],
-                errno == ENOENT ? "command not found" : strerror(errno));
-        _exit(errno == ENOENT ? 127 : 126);   
-    }
-    int status;                               //parent function
+/* Wait for one child process and return its exit status. */
+static int wait_for(pid_t pid) {
+    int status;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) {
             fprintf(stderr, "barsheyl: waitpid: %s\n", strerror(errno));
@@ -662,68 +617,190 @@ static int run_external(char **argv) {
     return decode_status(status);
 }
 
-//loop
-int run_command(char **argv) {
-    if (argv == NULL || argv[0] == NULL) return g_last_status;  /* empty line */
+static const Builtin *find_builtin(const char *name) {
+    size_t n;
+    const Builtin *b = builtin_list(&n);
+    for (size_t i = 0; i < n; i++)
+        if (strcmp(name, b[i].name) == 0) return &b[i];
+    return NULL;
+}
 
-    char **aliased = NULL;       /* argv after alias expansion (owned) */
-    char **expanded = NULL;      /* argv after variable expansion (owned) */
-    size_t name_len = 0;
-    int status = g_last_status;
+//storing variables: a line like  NAME=value
+static int run_assignments(char **argv) {
+    if (apply_assignments(argv, 0, 1, "assignment") != 0) {
+        fprintf(stderr, "barsheyl: put variable assignments on their own line "
+                        "(or use: set NAME=value)\n");
+        return 1;
+    }
+    return apply_assignments(argv, 0, 0, "assignment");
+}
 
-    /* Step 1: alias. The first word is swapped for the alias text. */
-    if (find_alias(argv[0]) >= 0) {
-        aliased = expand_alias(argv);
-        if (aliased == NULL) {                /* expand_alias printed the error */
-            g_last_status = status = 1;
-            goto done;
+/* Is this something the shell runs itself (no fork needed)? */
+static int runs_in_shell(char **argv) {
+    size_t name_len;
+    return argv[0] == NULL                       /* "> file" alone */
+        || find_builtin(argv[0]) != NULL
+        || parse_assignment(argv[0], &name_len);
+}
+
+/* Run a built-in, a NAME=value line, or nothing, and return its status. */
+static int run_shell_command(char **argv) {
+    if (argv[0] == NULL) return 0;
+    const Builtin *b = find_builtin(argv[0]);
+    return b != NULL ? b->fn(argv) : run_assignments(argv);
+}
+
+
+static int apply_redirects(const Command *c) {
+    for (size_t i = 0; i < c->redir_count; i++) {
+        const Redirect *r = &c->redirs[i];
+        int expanded = 0;
+        char *file = expand_word(r->file, &expanded);     
+        if (file == NULL) return 1;
+        if (expanded && file[0] == '\0') {                
+            fprintf(stderr, "barsheyl: %s: ambiguous redirect\n", r->file);
+            free(file);
+            return 1;
         }
-        argv = aliased;
-        if (argv[0] == NULL) goto done;       /* alias expanded to nothing */
-    }
 
-    /* Step 2: variables. $NAME, ${NAME} and $? become their values.
-     * Quoting decides when: alias x='echo $HOME' keeps $HOME for later
-     * (the tokenizer marked it \$), alias x="echo $HOME" expands it now. */
-    expanded = expand_argv(argv);
-    if (expanded == NULL) {
-        g_last_status = status = 1;
-        goto done;
-    }
-    argv = expanded;
-    if (argv[0] == NULL) goto done;           /* every word was an unset variable */
-
-    /* Step 3: a line like  NAME=value  stores a variable. */
-    if (parse_assignment(argv[0], &name_len)) {
-        if (apply_assignments(argv, 0, 1, "assignment") != 0) {
-            fprintf(stderr, "barsheyl: put variable assignments on their own line "
-                            "(or use: set NAME=value)\n");
-            status = 1;
-        } else {
-            status = apply_assignments(argv, 0, 0, "assignment");
+        int fd, target;
+        if (r->type == TOK_IN) {                         
+            fd = open(file, O_RDONLY);
+            target = STDIN_FILENO;
+        } else {                                         
+            int how = (r->type == TOK_APPEND) ? O_APPEND : O_TRUNC;
+            fd = open(file, O_WRONLY | O_CREAT | how, 0666);   
+            target = STDOUT_FILENO;
         }
-        g_last_status = status;
-        goto done;
-    }
-
-    /* Step 4: built-in (runs in the parent) or external program (forked). */
-    {
-        int handled = 0;
-        size_t n;
-        const Builtin *b = builtin_list(&n);
-        for (size_t i = 0; i < n; i++) {
-            if (strcmp(argv[0], b[i].name) == 0) {
-                g_last_status = b[i].fn(argv);
-                handled = 1;
-                break;
-            }
+        if (fd < 0) {
+            fprintf(stderr, "barsheyl: %s: %s\n", file, strerror(errno));
+            free(file);
+            return 1;
         }
-        if (!handled) g_last_status = run_external(argv);
-        status = g_last_status;
+        free(file);
+        if (dup2(fd, target) < 0) {                      
+            fprintf(stderr, "barsheyl: dup2: %s\n", strerror(errno));
+            close(fd);
+            return 1;
+        }
+        close(fd);
     }
+    return 0;
+}
 
-done:
-    free_argv(expanded);
-    free_argv(aliased);
+//built ins runs in parent
+static int run_in_parent(char **argv, const Command *c) {
+    if (c->redir_count == 0) return run_shell_command(argv);
+
+    fflush(stdout);
+    int saved_in = dup(STDIN_FILENO);
+    int saved_out = dup(STDOUT_FILENO);
+    int status;
+    if (saved_in < 0 || saved_out < 0) {
+        fprintf(stderr, "barsheyl: dup: %s\n", strerror(errno));
+        status = 1;
+    } else if (apply_redirects(c) != 0) {
+        status = 1;
+    } else {
+        status = run_shell_command(argv);
+    }
+    fflush(stdout);                                       /* before stdout goes back */
+    if (saved_in >= 0)  { dup2(saved_in, STDIN_FILENO);   close(saved_in);  }
+    if (saved_out >= 0) { dup2(saved_out, STDOUT_FILENO); close(saved_out); }
     return status;
+}
+
+
+static _Noreturn void run_in_child(char **argv, const Command *c) {
+    if (apply_redirects(c) != 0) _exit(1);
+    if (runs_in_shell(argv)) {
+        int status = run_shell_command(argv);
+        fflush(stdout);                   
+        _exit(status);
+    }
+    execvp(argv[0], argv);               
+    int err = errno;
+    fprintf(stderr, "barsheyl: %s: %s\n", argv[0],
+            err == ENOENT ? "command not found ;-;" : strerror(err));
+    _exit(err == ENOENT ? 127 : 126);
+}
+
+
+static int run_single(const Command *c) {
+    char **argv = expand_argv(c->argv);           
+    if (argv == NULL) return 1;
+
+    int status;
+    if (runs_in_shell(argv)) {
+        status = run_in_parent(argv, c);
+    } else {
+        fflush(NULL);                              
+        pid_t pid = fork();
+        if (pid < 0) {
+            fprintf(stderr, "barsheyl: fork: %s\n", strerror(errno));
+            status = 1;
+        } else if (pid == 0) {
+            run_in_child(argv, c);                 //child function
+        } else {
+            status = wait_for(pid);                //parent function
+        }
+    }
+    free_argv(argv);
+    return status;
+}
+
+static int run_pipe_chain(const Pipeline *p) {
+    pid_t *pids = calloc(p->count, sizeof *pids);
+    if (pids == NULL) {
+        fprintf(stderr, "barsheyl: out of memory o-o\n");
+        return 1;
+    }
+    size_t started = 0;
+    int prev_read = -1;            
+    int failed = 0;
+
+    fflush(NULL);
+    for (size_t i = 0; i < p->count; i++) {
+        int fds[2] = {-1, -1};           
+        if (i + 1 < p->count && pipe(fds) < 0) {
+            fprintf(stderr, "barsheyl: pipe: %s\n", strerror(errno));
+            failed = 1;
+            break;
+        }
+        pid_t pid = fork();
+        if (pid < 0) {
+            fprintf(stderr, "barsheyl: fork: %s\n", strerror(errno));
+            if (fds[0] >= 0) { close(fds[0]); close(fds[1]); }
+            failed = 1;
+            break;
+        }
+        if (pid == 0) {               
+            if (prev_read >= 0) { dup2(prev_read, STDIN_FILENO); close(prev_read); }
+            if (fds[1] >= 0)    { dup2(fds[1], STDOUT_FILENO); close(fds[1]); close(fds[0]); }
+            char **argv = expand_argv(p->cmds[i].argv);
+            if (argv == NULL) _exit(1);
+            run_in_child(argv, &p->cmds[i]);
+        }
+        
+        pids[started++] = pid;
+        if (prev_read >= 0) close(prev_read);
+        if (fds[1] >= 0) close(fds[1]);
+        prev_read = fds[0];
+    }
+    if (prev_read >= 0) close(prev_read);
+
+    int status = 1;
+    for (size_t i = 0; i < started; i++) {
+        int s = wait_for(pids[i]);
+        if (i == p->count - 1) status = s;
+    }
+    free(pids);
+    return failed ? 1 : status;
+}
+
+//loop: main() calls this once for every pipeline on the line
+int run_pipeline(const Pipeline *p) {
+    if (p == NULL || p->count == 0) return g_last_status;
+    g_last_status = (p->count == 1) ? run_single(&p->cmds[0]) : run_pipe_chain(p);
+    return g_last_status;
 }

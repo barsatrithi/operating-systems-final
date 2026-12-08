@@ -22,6 +22,8 @@ typedef enum {
 typedef struct {
     TokenType type;
     char *text;   /* the word, or the symbol itself ("|", ">>", ...) */
+    int quoted;   /* 1 if any part of the word was quoted or escaped. Like
+                     bash, a quoted command name ('ls' or \ls) skips aliases. */
 } Token;
 
 typedef struct {
@@ -52,6 +54,10 @@ typedef struct {
  * a message, leaves *out empty and returns 1. Free the result with free_tokens.
  */
 int tokenize(const char *line, TokenList *out);
+
+/* Append a copy of *tok to list (alias expansion uses this to splice tokens).
+ * Returns 0, or 1 if out of memory. */
+int token_list_add(TokenList *list, const Token *tok);
 
 void free_tokens(TokenList *list);
 

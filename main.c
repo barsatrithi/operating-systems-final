@@ -1,11 +1,11 @@
 /* BarSheyl main loop: show the welcome menu once, then repeat
- *   prompt -> read a line -> tokenize -> run the command -> check for exit
- * until the user types exit (or presses Ctrl-D).
- * | < > >> ; are refused for now: they need the parser. */
+ *   prompt -> read a line -> tokenize -> expand aliases -> parse -> run
+ * until the user types exit (or presses Ctrl-D). */
 #define _POSIX_C_SOURCE 200809L
 
 #include "commands.h"
 #include "menu.h"
+#include "parser.h"
 #include "tokenizer.h"
 
 #include <stdio.h>
@@ -34,29 +34,26 @@ int main(void) {
         if (getline(&line, &cap, stdin) == -1) { putchar('\n'); break; }
         line[strcspn(line, "\n")] = '\0';
 
-        // splitting input into words and symbols (see tokenizer.h)
+        // step 1: splitting input into words and symbols (see tokenizer.h)
         TokenList toks;
-        if (tokenize(line, &toks) != 0) continue;     /* tokenize printed the error */
+        if (tokenize(line, &toks) != 0) { set_last_status(2); continue; }
 
-        // collecting the words into an argument list ending in NULL
-        char **argv = malloc((toks.count + 1) * sizeof *argv);
-        if (argv == NULL) { free_tokens(&toks); break; }
-        size_t argc = 0;
-        int symbol = 0;
-        for (size_t i = 0; i < toks.count; i++) {
-            if (toks.items[i].type != TOK_WORD) {
-                fprintf(stderr, "barsheyl: `%s' is not supported yet (needs the parser)\n",
-                        toks.items[i].text);
-                symbol = 1;
-                break;
-            }
-            argv[argc++] = toks.items[i].text;
-        }
-        argv[argc] = NULL;
-
-        if (!symbol) run_command(argv);
-        free(argv);              /* the words themselves belong to toks */
+        // step 2: swapping aliases for the text they stand for
+        TokenList expanded;
+        int bad = expand_aliases(&toks, &expanded);
         free_tokens(&toks);
+        if (bad) { set_last_status(2); continue; }
+
+        // step 3: grouping tokens into pipelines and commands (see parser.h)
+        CommandList cmds;
+        bad = parse(&expanded, &cmds);
+        free_tokens(&expanded);
+        if (bad) { set_last_status(2); continue; }
+
+        // step 4: running each pipeline in order (they were split at ;)
+        for (size_t i = 0; i < cmds.count && !shell_should_exit(); i++)
+            run_pipeline(&cmds.items[i]);
+        free_command_list(&cmds);
         if (shell_should_exit()) break;
     }
 

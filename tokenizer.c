@@ -38,7 +38,7 @@ static int wb_add_plain(WordBuf *b, char c) {
 }
 
 /* Add a token with a copy of text. Returns 0, or 1 if out of memory. */
-static int push_token(TokenList *list, TokenType type, const char *text) {
+static int push_token(TokenList *list, TokenType type, const char *text, int quoted) {
     if (list->count == list->cap) {
         size_t cap = list->cap ? list->cap * 2 : 8;
         Token *bigger = realloc(list->items, cap * sizeof *bigger);
@@ -50,8 +50,13 @@ static int push_token(TokenList *list, TokenType type, const char *text) {
     if (copy == NULL) return 1;
     list->items[list->count].type = type;
     list->items[list->count].text = copy;
+    list->items[list->count].quoted = quoted;
     list->count++;
     return 0;
+}
+
+int token_list_add(TokenList *list, const Token *tok) {
+    return push_token(list, tok->type, tok->text, tok->quoted);
 }
 
 static int is_space(char c)  { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
@@ -71,6 +76,7 @@ int tokenize(const char *line, TokenList *out) {
 
     WordBuf w = {NULL, 0, 0};
     int in_word = 0;             /* 1 once the current word has started */
+    int quoted = 0;              /* 1 once part of the current word was quoted */
     const char *p = line;
 
     for (;;) {
@@ -79,10 +85,11 @@ int tokenize(const char *line, TokenList *out) {
         /* ---------- end of a word ---------- */
         if (ends_word(c)) {
             if (in_word) {       /* "" makes an empty word, so test in_word, not w.len */
-                if (push_token(out, TOK_WORD, w.data ? w.data : "")) goto oom;
+                if (push_token(out, TOK_WORD, w.data ? w.data : "", quoted)) goto oom;
                 w.len = 0;
                 if (w.data) w.data[0] = '\0';
                 in_word = 0;
+                quoted = 0;
             }
             if (c == '\0') break;
             if (is_space(c)) { p++; continue; }
@@ -95,7 +102,7 @@ int tokenize(const char *line, TokenList *out) {
             else if (c == '<')           { type = TOK_IN;     text = "<";  }
             else if (c == '|')           { type = TOK_PIPE;   text = "|";  }
             else                         { type = TOK_SEMI;   text = ";";  }
-            if (push_token(out, type, text)) goto oom;
+            if (push_token(out, type, text, 0)) goto oom;
             p += strlen(text);
             continue;
         }
@@ -114,6 +121,7 @@ int tokenize(const char *line, TokenList *out) {
 
         /* ---------- inside a word ---------- */
         in_word = 1;
+        if (c == '\\' || c == '\'' || c == '"') quoted = 1;
         switch (c) {
         case '\\':                                     /* \x -> plain x */
             if (wb_add_plain(&w, p[1])) goto oom;

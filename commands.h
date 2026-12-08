@@ -2,10 +2,10 @@
 #define COMMANDS_H
 
 #include <stddef.h>
+#include "parser.h"
+#include "tokenizer.h"
 
-//sheyla, when you are building out the front page, 
-//it can loop over the builtin_list() function to help print
-//the glossary, makes it easier and more efficent rather than hard-coding it in :D
+//loops to get the main menu shown
 typedef struct {
     const char *name;
     int (*fn)(char **argv);  
@@ -15,12 +15,19 @@ typedef struct {
 
 const Builtin *builtin_list(size_t *count);
 
- //basically this runs the one command and anything built in 
- //will be in the parent
- //everything else will be FORKED!
-int run_command(char **argv);
+//swaps every alias for the text it stands for. this runs on the tokens,
+//before the parser, so an alias can hold | ; < > too
+//returns 0, or 1 after printing an error (out is then empty)
+int expand_aliases(const TokenList *in, TokenList *out);
 
-//after EVERY MCOMMAND...it will check this
+ //basically this runs one pipeline (cmd | cmd | ...)
+ //a single built-in command will be in the parent
+ //everything else will be FORKED! (in a pipeline even built-ins, like bash)
+int run_pipeline(const Pipeline *p);
+
+//sets $? when a line never ran (2 = syntax error, like bash)
+void set_last_status(int status);
+
 int shell_should_exit(void);
 int shell_exit_code(void);
 
