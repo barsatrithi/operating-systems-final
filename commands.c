@@ -95,7 +95,7 @@ static size_t g_var_count = 0;
 static int is_name_start(int c) { return isalpha(c) || c == '_'; }
 static int is_name_char(int c)  { return isalnum(c) || c == '_'; }
 
-/* A name of exactly len chars: a letter or _ first, then letters, digits, _ */
+//lens chars
 static int valid_var_name(const char *s, size_t len) {
     if (len == 0 || !is_name_start((unsigned char)s[0])) return 0;
     for (size_t i = 1; i < len; i++)
@@ -285,12 +285,9 @@ void commands_cleanup(void) {
 }
 
 
-/* Copy the tokens of `in` to `out`, replacing each alias that sits where a
- * command name goes (the start of the line, or right after | or ;). The
- * alias text goes through the tokenizer, so it can hold quotes and even
- * | ; < >, and an alias inside an alias is expanded too. `seen` lists the
- * aliases already being expanded, so `alias ls='ls -l'` works and
- * `a -> b -> a` cannot loop forever. Returns 0, or 1 after printing an error. */
+
+ //copying tokens of in to out and it can
+ //replace the alias that sits where a command goes
 static int expand_aliases_in(const TokenList *in, TokenList *out,
                              const char **seen, int depth) {
     for (size_t i = 0; i < in->count; i++) {
@@ -367,7 +364,7 @@ static int bi_alias(char **argv) {
             continue;
         }
 
-        *eq = '\0';                              /* split NAME=VALUE */
+        *eq = '\0';                           
         const char *name = arg;
         const char *value = eq + 1;
         if (!valid_alias_name(name)) {
@@ -481,7 +478,7 @@ static int bi_export(char **argv) {
             status = 1;
             continue;
         }
-        char *name = strndup(argv[i], nlen);           /* NAME part of NAME[=value] */
+        char *name = strndup(argv[i], nlen);    
         int bad = (name == NULL);
         if (!bad && eq != NULL) bad = set_var(name, eq + 1);
         if (!bad) bad = export_var(name);
@@ -576,7 +573,7 @@ static int bi_help(char **argv) {
     return 0;
 }
 
-/* ---------- Built-in table (the glossary reads from this) ---------- */
+//built in table the function will loop over this
 static const Builtin g_builtins[] = {
     {"help",    bi_help,    "help",                  "show this menu of BarSheyl commands"},
     {"cd",      bi_cd,      "cd [dir]",              "change directory (cd = home, cd - = previous)"},
@@ -605,7 +602,7 @@ static int decode_status(int status) {
     return 1;
 }
 
-/* Wait for one child process and return its exit status. */
+//waiting for child process to exit status
 static int wait_for(pid_t pid) {
     int status;
     while (waitpid(pid, &status, 0) < 0) {
@@ -635,15 +632,15 @@ static int run_assignments(char **argv) {
     return apply_assignments(argv, 0, 0, "assignment");
 }
 
-/* Is this something the shell runs itself (no fork needed)? */
+
 static int runs_in_shell(char **argv) {
     size_t name_len;
-    return argv[0] == NULL                       /* "> file" alone */
+    return argv[0] == NULL                     
         || find_builtin(argv[0]) != NULL
         || parse_assignment(argv[0], &name_len);
 }
 
-/* Run a built-in, a NAME=value line, or nothing, and return its status. */
+//running built in
 static int run_shell_command(char **argv) {
     if (argv[0] == NULL) return 0;
     const Builtin *b = find_builtin(argv[0]);
@@ -704,7 +701,7 @@ static int run_in_parent(char **argv, const Command *c) {
     } else {
         status = run_shell_command(argv);
     }
-    fflush(stdout);                                       /* before stdout goes back */
+    fflush(stdout);                                      
     if (saved_in >= 0)  { dup2(saved_in, STDIN_FILENO);   close(saved_in);  }
     if (saved_out >= 0) { dup2(saved_out, STDOUT_FILENO); close(saved_out); }
     return status;

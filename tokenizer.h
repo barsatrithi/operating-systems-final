@@ -32,27 +32,11 @@ typedef struct {
     size_t cap;   /* used inside tokenizer.c only */
 } TokenList;
 
-/* Quoting rules (the same as bash):
- *   spaces and tabs   separate words
- *   'single quotes'   keep everything inside exactly as typed
- *   "double quotes"   keep spaces, but $NAME still expands later
- *   \x                keeps the next character as a plain character
- *   ~ or ~/path       at the start of a word means your home folder
- *   #                 at the start of a word starts a comment (rest ignored)
- *
- * WORD text has its quotes removed, but variables are NOT expanded here:
- * that happens in commands.c just before a command runs, so that
- *   X=5 ; echo $X
- * sees the new X. The expansion step must still know which $ signs were
- * quoted, so a word keeps two escape marks:
- *   \$  means a plain dollar sign (do not expand)
- *   \\  means a plain backslash
- * expand_word() in commands.c turns them back into $ and \. A leading ~ is
- * written as ${HOME} so the same step expands it.
- *
- * Returns 0 on success. On an error (unclosed quote, out of memory) it prints
- * a message, leaves *out empty and returns 1. Free the result with free_tokens.
- */
+ //quoting rules are consistent with bash, single is keep everything as typed 
+ //double quotes is keep spaces but $name still expands
+ //\x keeps character as plain
+ //~ or ~/path means home folder
+ // # means comment 
 int tokenize(const char *line, TokenList *out);
 
 /* Append a copy of *tok to list (alias expansion uses this to splice tokens).
